@@ -130,6 +130,48 @@ test("ranks a best-five batch from candidate evidence and explicit preferences",
   }
 });
 
+test("ranks on the skills a posting asks for and keeps senior roles below entry-level ones", () => {
+  const candidate = buildCandidatePassport({
+    candidate: {
+      fullName: "Example Candidate",
+      desiredRoles: ["Data Analyst"],
+      skills: ["SQL", "Excel", "Tableau"],
+    },
+    factsConfirmedByUser: true,
+  });
+  const result = rankJobs(
+    candidate,
+    [
+      job({ id: "senior", title: "Business Systems Analyst IV", skills: [{ value: "jira", requirement: "required" }] }),
+      job({ id: "entry", title: "IT Analyst I", seniority: "entry" }),
+      job({
+        id: "skills",
+        title: "Regional Analytics Analyst",
+        skills: [
+          { value: "excel", requirement: "required" },
+          { value: "sql", requirement: "required" },
+          { value: "tableau", requirement: "preferred" },
+        ],
+      }),
+    ],
+    { limit: 3 },
+  );
+
+  assert.deepEqual(
+    result.ranked.map((item) => item.job.id),
+    ["skills", "entry", "senior"],
+  );
+  const skillMatch = result.ranked[0]!.evidenceMatches.find((match) => match.term === "tableau");
+  assert.deepEqual(skillMatch && [skillMatch.jobField, skillMatch.jobQuote], [
+    "skills the posting asks for",
+    "excel, sql, tableau",
+  ]);
+  assert.deepEqual(result.ranked[1]!.preferenceReasons, ["the posting reads as entry level"]);
+  assert.ok(
+    result.ranked[2]!.caveats.includes("the posting reads as senior level; the desired roles do not"),
+  );
+});
+
 test("ranking scores whole words only, so a skill inside another word is not a match", () => {
   const candidate = buildCandidatePassport({
     candidate: { fullName: "Example Candidate", skills: ["Java"] },

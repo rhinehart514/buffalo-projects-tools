@@ -115,7 +115,23 @@ test("searches the Buffalo Projects board with its public filter contract", asyn
   assert.equal(result.coverage.activePostingCount, 784);
 });
 
-test("resolves selected board IDs across pages and preserves selection order", async () => {
+test("reads selected board IDs in one request and preserves selection order", async () => {
+  const requestedUrls: string[] = [];
+  const fetcher = (async (input: string | URL | Request) => {
+    requestedUrls.push(String(input));
+    return Response.json(
+      payload([rawJob("first"), rawJob("second")], { nextCursor: "more", hasMore: true }),
+    );
+  }) as typeof fetch;
+
+  const jobs = await resolveLiveJobs(["second", "first"], fetcher);
+
+  assert.deepEqual(jobs.map((job) => job.id), ["second", "first"]);
+  assert.equal(requestedUrls.length, 1);
+  assert.deepEqual(new URL(requestedUrls[0]!).searchParams.getAll("id"), ["second", "first"]);
+});
+
+test("pages for IDs a board that cannot read IDs left out", async () => {
   const requestedUrls: string[] = [];
   const fetcher = (async (input: string | URL | Request) => {
     const url = String(input);
@@ -131,8 +147,9 @@ test("resolves selected board IDs across pages and preserves selection order", a
   const jobs = await resolveLiveJobs(["wanted"], fetcher);
 
   assert.equal(jobs[0]?.id, "wanted");
-  assert.equal(requestedUrls.length, 2);
-  assert.equal(new URL(requestedUrls[1]!).searchParams.get("cursor"), "page-two");
+  assert.equal(requestedUrls.length, 3);
+  assert.deepEqual(new URL(requestedUrls[0]!).searchParams.getAll("id"), ["wanted"]);
+  assert.equal(new URL(requestedUrls[2]!).searchParams.get("cursor"), "page-two");
 });
 
 test("rejects stale IDs instead of applying to a guessed listing", async () => {
@@ -142,5 +159,24 @@ test("rejects stale IDs instead of applying to a guessed listing", async () => {
   await assert.rejects(
     resolveLiveJobs(["stale-job"], fetcher),
     /no longer in the active index/,
+  );
+});
+
+test("carries the skills a posting asks for and its level into each live job", async () => {
+  const listed = {
+    ...rawJob("analyst"),
+    facts: { skills: [{ value: "sql", requirement: "required" }], entryLevel: null },
+    attributes: { seniority: { value: "senior", basis: "classified", confidence: 1 } },
+  };
+  const bare = rawJob("bare");
+  const result = await searchLiveJobs({}, async () =>
+    Response.json(payload([listed, bare], { nextCursor: null, hasMore: false })),
+  );
+  assert.deepEqual(
+    result.jobs.map((job) => [job.id, job.skills, job.seniority]),
+    [
+      ["analyst", [{ value: "sql", requirement: "required" }], "senior"],
+      ["bare", [], null],
+    ],
   );
 });
