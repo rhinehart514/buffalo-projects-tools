@@ -68,6 +68,7 @@ interface CandidateStatement {
 function jobFields(job: LiveJob): Array<[string, string]> {
   return [
     ["title", job.title],
+    ["skills the posting asks for", (job.skills ?? []).map((skill) => skill.value).join(", ")],
     ["employer", job.employer],
     ["location", job.location],
     ["sector", job.department],
@@ -100,6 +101,21 @@ function evidenceMatches(statements: CandidateStatement[], job: LiveJob): Eviden
     }
   }
   return matches;
+}
+
+const seniorWords = /\b(senior|sr|lead|principal|staff|manager|director|head|chief|vp)\b/iu;
+const seniorTitle = /\b(senior|sr|lead|principal|staff|manager|director|head|chief|vp|iii|iv|v)\b/iu;
+
+/**
+ * The posting's level: the index's reading first, then level words in the
+ * title ("Senior", "Manager", "Analyst IV"). Null when neither says.
+ */
+export function jobLevel(job: LiveJob): "entry" | "senior" | null {
+  const level = job.seniority ?? null;
+  if (level === "intern" || level === "entry") return "entry";
+  if (level === "senior" || level === "lead" || level === "executive") return "senior";
+  if (level === "mid") return null;
+  return seniorTitle.test(job.title) ? "senior" : null;
 }
 
 export function rankJobs(
@@ -135,6 +151,9 @@ export function rankJobs(
     ...(passport.candidate.skills ?? []),
     passportEvidenceText(passport),
   ].join("\n");
+  const seeksSenior = (passport.candidate.desiredRoles ?? []).some((role) =>
+    seniorWords.test(role),
+  );
   const required = normalizedList(preferences.requiredWords);
   const avoided = normalizedList(preferences.avoidWords);
   const excludedEmployers = normalizedList(preferences.excludeEmployers);
@@ -160,6 +179,14 @@ export function rankJobs(
       if (scoredTerms.has(key)) continue;
       scoredTerms.add(key);
       score += statementWeights[match.kind];
+    }
+    const level = jobLevel(job);
+    if (!seeksSenior && level === "senior") {
+      score -= 10;
+      caveats.push("the posting reads as senior level; the desired roles do not");
+    } else if (!seeksSenior && level === "entry") {
+      score += 4;
+      preferenceReasons.push("the posting reads as entry level");
     }
     if (preferences.preferredWorkModes?.includes(job.workplace)) {
       score += 6;

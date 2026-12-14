@@ -104,6 +104,15 @@ export interface LiveJob {
     platform: string | null;
     verifiedAt: string | null;
   };
+  /** Skills the posting asks for in its own words, read by the index. */
+  skills?: JobSkill[];
+  /** The posting's level as the index read it: intern, entry, mid, senior, lead or executive. */
+  seniority?: string | null;
+}
+
+export interface JobSkill {
+  value: string;
+  requirement: string;
 }
 
 const nullableString = z.string().nullable();
@@ -148,6 +157,17 @@ const rawJobSchema = z.object({
     platform: nullableString,
     verifiedAt: nullableString,
   }),
+  facts: z
+    .object({
+      skills: z.array(z.object({ value: z.string(), requirement: z.string() })).default([]),
+      entryLevel: z.unknown().optional(),
+    })
+    .passthrough()
+    .nullish(),
+  attributes: z
+    .object({ seniority: z.object({ value: z.string() }).passthrough().nullish() })
+    .passthrough()
+    .nullish(),
 });
 
 const jobsResponseSchema = z.object({
@@ -223,6 +243,8 @@ function toLiveJob(raw: RawJob, fetchedAt: string): LiveJob {
     fetchedAt,
     boardCheckedAt: raw.checkedAt,
     source: raw.source,
+    skills: raw.facts?.skills ?? [],
+    seniority: raw.facts?.entryLevel ? "entry" : (raw.attributes?.seniority?.value ?? null),
   };
 }
 
@@ -254,12 +276,16 @@ async function readResponse(response: Response): Promise<unknown> {
   );
 }
 
-export async function searchLiveJobs(
-  input: SearchJobsInput,
-  fetcher: Fetcher = fetch,
-) {
+/** Enough pages to cover the whole index when IDs are resolved by paging. */
+const maxResolvePages = 120;
+
+export function searchLiveJobs(input: SearchJobsInput, fetcher: Fetcher = fetch) {
+  return fetchLiveJobs(queryString(input), fetcher);
+}
+
+async function fetchLiveJobs(query: string, fetcher: Fetcher) {
   const fetchedAt = new Date().toISOString();
-  const response = await fetcher(`${buffaloJobsApiUrl}?${queryString(input)}`, {
+  const response = await fetcher(`${buffaloJobsApiUrl}?${query}`, {
     headers: {
       accept: "application/json",
       "user-agent":
@@ -298,13 +324,20 @@ export async function resolveLiveJobs(
 
   const wanted = new Set(ids);
   const found = new Map<string, LiveJob>();
-  let cursor: string | undefined;
+  const keep = (jobs: LiveJob[]) => {
+    for (const job of jobs) if (wanted.has(job.id)) found.set(job.id, job);
+  };
 
-  for (let page = 0; page < 25 && found.size < wanted.size; page += 1) {
+  // The board reads IDs directly; a server without that answers with its
+  // newest page, so anything still missing is looked for by paging.
+  const params = new URLSearchParams({ limit: "50" });
+  for (const id of ids) params.append("id", id);
+  keep((await fetchLiveJobs(params.toString(), fetcher)).jobs);
+
+  let cursor: string | undefined;
+  for (let page = 0; page < maxResolvePages && found.size < wanted.size; page += 1) {
     const result = await searchLiveJobs({ limit: 50, ...(cursor ? { cursor } : {}) }, fetcher);
-    for (const job of result.jobs) {
-      if (wanted.has(job.id)) found.set(job.id, job);
-    }
+    keep(result.jobs);
     if (!result.pagination.hasMore || !result.pagination.nextCursor) break;
     cursor = result.pagination.nextCursor;
   }
